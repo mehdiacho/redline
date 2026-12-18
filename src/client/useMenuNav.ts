@@ -3,39 +3,47 @@ import { useEffect } from "react";
 type Direction = "up" | "down" | "left" | "right";
 
 interface MenuNavOptions {
-  /** Whether menu navigation is currently active (disable while actively driving) */
+  /** Whether menu navigation is active (true in menus, finish podium, drawers) */
   enabled: boolean;
+  /** Optional scope key so we auto-focus the default [data-nav-default] when a stage/drawer changes */
+  scopeKey?: string;
+  /** Whether the Xbox Menu (☰) button is allowed to fire even while actively racing */
+  allowGlobalButtons?: boolean;
+  onInputMode?: (mode: "gamepad" | "keyboard" | "pointer") => void;
   onMove?: () => void;
   onConfirm?: () => void;
   onBack?: () => void;
-  onStart?: () => void;
+  onMenu?: () => void;
+  onView?: () => void;
+  onBumper?: (side: "lb" | "rb") => void;
+  onRowAdjust?: (dir: "left" | "right", el: HTMLElement) => boolean;
 }
 
-const FOCUSABLE_SELECTOR = [
-  'button:not(:disabled):not([aria-hidden="true"]):not(.touch-btn)',
-  'a[href]:not([aria-hidden="true"])',
-  'input:not(:disabled):not([type="hidden"])',
-].join(",");
+const NAV_SELECTOR = '[data-nav="true"]:not(:disabled):not([aria-hidden="true"])';
 
-function getFocusableElements(): HTMLElement[] {
-  const nodes = Array.from(
-    document.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)
-  );
-  // If a modal/finish overlay is open, scope navigation strictly to it
-  const overlay = document.querySelector<HTMLElement>(".finish-overlay");
-  const scoped = overlay
-    ? nodes.filter((el) => overlay.contains(el))
-    : nodes;
+function getNavContainer(): Document | HTMLElement {
+  // Topmost modal drawer or finish overlay traps navigation cleanly
+  const drawer = document.querySelector<HTMLElement>('[data-nav-scope="modal"]');
+  if (drawer) return drawer;
+  return document;
+}
 
-  return scoped.filter((el) => {
-    const rect = el.getBoundingClientRect();
-    if (rect.width === 0 || rect.height === 0) return false;
+function getNavElements(): HTMLElement[] {
+  const root = getNavContainer();
+  const nodes = Array.from(root.querySelectorAll<HTMLElement>(NAV_SELECTOR));
+  return nodes.filter((el) => {
+    const r = el.getBoundingClientRect();
+    if (r.width === 0 || r.height === 0) return false;
     const style = window.getComputedStyle(el);
     return style.visibility !== "hidden" && style.display !== "none";
   });
 }
 
-function findNextInDirection(
+/**
+ * Spatial navigation that NEVER wraps/loops at the boundary.
+ * Only visits explicit [data-nav="true"] controls inside the active scope.
+ */
+function findNextNoWrap(
   current: HTMLElement | null,
   dir: Direction,
   items: HTMLElement[]
@@ -63,39 +71,32 @@ function findNextInDirection(
     let primary = 0;
     let secondary = 0;
     if (dir === "right") {
-      if (dx <= 6) continue;
+      if (dx <= 10) continue;
       primary = dx;
       secondary = Math.abs(dy);
     } else if (dir === "left") {
-      if (dx >= -6) continue;
+      if (dx >= -10) continue;
       primary = -dx;
       secondary = Math.abs(dy);
     } else if (dir === "down") {
-      if (dy <= 6) continue;
+      if (dy <= 10) continue;
       primary = dy;
       secondary = Math.abs(dx);
     } else if (dir === "up") {
-      if (dy >= -6) continue;
+      if (dy >= -10) continue;
       primary = -dy;
       secondary = Math.abs(dx);
     }
 
-    // Weight perpendicular drift so rows/columns feel crisp and predictable
-    const score = primary + secondary * 2.4;
+    const score = primary + secondary * 2.6;
     if (score < bestScore) {
       bestScore = score;
       best = el;
     }
   }
 
-  if (best) return best;
-
-  // Wrap smoothly when moving past an edge
-  const idx = items.indexOf(current);
-  if (dir === "down" || dir === "right") {
-    return items[(idx + 1) % items.length];
-  }
-  return items[(idx - 1 + items.length) % items.length];
+  // Explicitly return null at edge (no wrapping/looping!)
+  return best;
 }
 
 function isTextInput(el: Element | null): el is HTMLInputElement | HTMLTextAreaElement {
@@ -110,15 +111,41 @@ function isTextInput(el: Element | null): el is HTMLInputElement | HTMLTextAreaE
 
 export function useMenuNav({
   enabled,
+  scopeKey,
+  allowGlobalButtons = true,
+  onInputMode,
   onMove,
   onConfirm,
   onBack,
-  onStart,
+  onMenu,
+  onView,
+  onBumper,
+  onRowAdjust,
 }: MenuNavOptions): void {
+  // Auto-focus default control whenever a new stage or drawer opens (if keyboard/gamepad active)
   useEffect(() => {
     if (!enabled) return;
+    const timer = window.setTimeout(() => {
+      const root = getNavContainer();
+      const preferred =
+        root.querySelector<HTMLElement>('[data-nav-default="true"]:not(:disabled)') ??
+        getNavElements()[0] ??
+        null;
+      if (preferred && document.activeElement !== preferred) {
+        preferred.focus({ preventScroll: true });
+      }
+    }, 40);
+    return () => window.clearTimeout(timer);
+  }, [enabled, scopeKey]);
 
-    const focusElement = (el: HTMLElement | null) => {
+  useEffect(() => {
+    const onPointerDown = () => onInputMode?.("pointer");
+    window.addEventListener("pointerdown", onPointerDown, { passive: true });
+    return () => window.removeEventListener("pointerdown", onPointerDown);
+  }, [onInputMode]);
+
+  useEffect(() => {
+    const focusEl = (el: HTMLElement | null) => {
       if (!el) return;
       el.focus({ preventScroll: false });
       el.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "smooth" });
@@ -126,42 +153,51 @@ export function useMenuNav({
     };
 
     const move = (dir: Direction) => {
+      if (!enabled) return;
       const active = document.activeElement as HTMLElement | null;
-      // If focused on a range slider, left/right adjusts its value
-      if (
-        active &&
-        active.tagName === "INPUT" &&
-        (active as HTMLInputElement).type === "range" &&
-        (dir === "left" || dir === "right")
-      ) {
-        const input = active as HTMLInputElement;
-        const step = Number(input.step) || 10;
-        const cur = Number(input.value) || 0;
-        const next = Math.max(
-          Number(input.min) || 0,
-          Math.min(Number(input.max) || 100, cur + (dir === "right" ? step : -step))
-        );
-        const setter = Object.getOwnPropertyDescriptor(
-          HTMLInputElement.prototype,
-          "value"
-        )?.set;
-        setter?.call(input, String(next));
-        input.dispatchEvent(new Event("input", { bubbles: true }));
-        input.dispatchEvent(new Event("change", { bubbles: true }));
-        onMove?.();
-        return;
+
+      // Allow left/right to directly adjust stepper rows or range sliders
+      if (active && (dir === "left" || dir === "right")) {
+        if (onRowAdjust?.(dir, active)) {
+          onMove?.();
+          return;
+        }
+        if (
+          active.tagName === "INPUT" &&
+          (active as HTMLInputElement).type === "range"
+        ) {
+          const input = active as HTMLInputElement;
+          const step = Number(input.step) || 10;
+          const cur = Number(input.value) || 0;
+          const next = Math.max(
+            Number(input.min) || 0,
+            Math.min(Number(input.max) || 100, cur + (dir === "right" ? step : -step))
+          );
+          if (next !== cur) {
+            const setter = Object.getOwnPropertyDescriptor(
+              HTMLInputElement.prototype,
+              "value"
+            )?.set;
+            setter?.call(input, String(next));
+            input.dispatchEvent(new Event("input", { bubbles: true }));
+            input.dispatchEvent(new Event("change", { bubbles: true }));
+            onMove?.();
+          }
+          return;
+        }
       }
 
-      const items = getFocusableElements();
-      const next = findNextInDirection(active, dir, items);
-      focusElement(next);
+      const items = getNavElements();
+      const next = findNextNoWrap(active, dir, items);
+      if (next) focusEl(next);
     };
 
-    const activateCurrent = () => {
+    const activate = () => {
+      if (!enabled) return;
       const active = document.activeElement as HTMLElement | null;
-      if (!active || active === document.body) {
-        const items = getFocusableElements();
-        focusElement(items[0] ?? null);
+      if (!active || active === document.body || active.getAttribute("data-nav") !== "true") {
+        const items = getNavElements();
+        focusEl(items[0] ?? null);
         return;
       }
       if (isTextInput(active)) {
@@ -179,14 +215,18 @@ export function useMenuNav({
         if (isTextInput(active)) {
           e.preventDefault();
           active.blur();
-          onBack?.();
           return;
         }
-        onBack?.();
+        if (enabled) {
+          e.preventDefault();
+          onBack?.();
+        } else if (allowGlobalButtons) {
+          e.preventDefault();
+          onMenu?.();
+        }
         return;
       }
 
-      // Let user type freely inside text inputs (only intercept ArrowUp/Down to escape)
       if (isTextInput(active)) {
         if (e.key === "ArrowDown") {
           e.preventDefault();
@@ -198,35 +238,53 @@ export function useMenuNav({
         return;
       }
 
+      if (allowGlobalButtons && (e.code === "KeyM" || e.code === "F1") && !e.repeat) {
+        if (e.code === "KeyM" && enabled) {
+          e.preventDefault();
+          onMenu?.();
+          return;
+        }
+      }
+
+      if (!enabled) return;
+
       if (e.code === "ArrowUp" || e.code === "KeyW") {
         e.preventDefault();
+        onInputMode?.("keyboard");
         move("up");
       } else if (e.code === "ArrowDown" || e.code === "KeyS") {
         e.preventDefault();
+        onInputMode?.("keyboard");
         move("down");
       } else if (e.code === "ArrowLeft" || e.code === "KeyA") {
         e.preventDefault();
+        onInputMode?.("keyboard");
         move("left");
       } else if (e.code === "ArrowRight" || e.code === "KeyD") {
         e.preventDefault();
+        onInputMode?.("keyboard");
         move("right");
       } else if (e.code === "Enter" || e.code === "Space") {
-        if (active && active !== document.body && active.tagName !== "INPUT") {
+        if (active && active !== document.body && active.getAttribute("data-nav") === "true") {
           e.preventDefault();
-          activateCurrent();
+          onInputMode?.("keyboard");
+          activate();
         }
       }
     };
 
-    // Gamepad polling for Xbox controller menu navigation
+    // Xbox controller Gamepad polling
     let prevA = false;
     let prevB = false;
-    let prevStart = false;
+    let prevLB = false;
+    let prevRB = false;
+    let prevView = false;
+    let prevMenu = false;
     let heldDir: Direction | null = null;
     let nextRepeatAt = 0;
     let rafId = 0;
 
-    const pollGamepad = (now: number) => {
+    const poll = (now: number) => {
       const pads = navigator.getGamepads ? navigator.getGamepads() : [];
       let pad: Gamepad | null = null;
       for (const p of pads) {
@@ -237,59 +295,86 @@ export function useMenuNav({
       }
 
       if (pad) {
+        const btnMenu = Boolean(pad.buttons[9]?.pressed); // ☰ Menu
+        const btnView = Boolean(pad.buttons[8]?.pressed); // ⧉ View
+        const btnA = Boolean(pad.buttons[0]?.pressed);
+        const btnB = Boolean(pad.buttons[1]?.pressed);
+        const btnLB = Boolean(pad.buttons[4]?.pressed);
+        const btnRB = Boolean(pad.buttons[5]?.pressed);
+
         const ax = pad.axes[0] ?? 0;
         const ay = pad.axes[1] ?? 0;
         let dir: Direction | null = null;
+        if (pad.buttons[12]?.pressed || ay < -0.58) dir = "up";
+        else if (pad.buttons[13]?.pressed || ay > 0.58) dir = "down";
+        else if (pad.buttons[14]?.pressed || ax < -0.58) dir = "left";
+        else if (pad.buttons[15]?.pressed || ax > 0.58) dir = "right";
 
-        if (pad.buttons[12]?.pressed || ay < -0.55) dir = "up";
-        else if (pad.buttons[13]?.pressed || ay > 0.55) dir = "down";
-        else if (pad.buttons[14]?.pressed || ax < -0.55) dir = "left";
-        else if (pad.buttons[15]?.pressed || ax > 0.55) dir = "right";
+        if (dir || btnA || btnB || btnMenu || btnView || btnLB || btnRB) {
+          onInputMode?.("gamepad");
+        }
 
-        if (dir) {
-          if (dir !== heldDir) {
-            heldDir = dir;
-            nextRepeatAt = now + 280;
-            move(dir);
-          } else if (now >= nextRepeatAt) {
-            nextRepeatAt = now + 135;
-            move(dir);
+        // Global Xbox Menu (☰) & View (⧉) buttons work even while racing!
+        if (allowGlobalButtons) {
+          if (btnMenu && !prevMenu) {
+            onMenu?.();
           }
-        } else {
-          heldDir = null;
+          if (btnView && !prevView) {
+            onView?.();
+          }
         }
 
-        const btnA = Boolean(pad.buttons[0]?.pressed);
-        const btnB = Boolean(pad.buttons[1]?.pressed);
-        const btnStart = Boolean(pad.buttons[9]?.pressed);
+        if (enabled) {
+          if (dir) {
+            if (dir !== heldDir) {
+              heldDir = dir;
+              nextRepeatAt = now + 290;
+              move(dir);
+            } else if (now >= nextRepeatAt) {
+              nextRepeatAt = now + 135;
+              move(dir);
+            }
+          } else {
+            heldDir = null;
+          }
 
-        if (btnA && !prevA) {
-          activateCurrent();
-        }
-        if (btnB && !prevB) {
-          const active = document.activeElement;
-          if (isTextInput(active)) active.blur();
-          else onBack?.();
-        }
-        if (btnStart && !prevStart) {
-          onConfirm?.();
-          onStart?.();
+          if (btnA && !prevA) activate();
+          if (btnB && !prevB) {
+            const active = document.activeElement;
+            if (isTextInput(active)) active.blur();
+            else onBack?.();
+          }
+          if (btnLB && !prevLB) onBumper?.("lb");
+          if (btnRB && !prevRB) onBumper?.("rb");
         }
 
         prevA = btnA;
         prevB = btnB;
-        prevStart = btnStart;
+        prevLB = btnLB;
+        prevRB = btnRB;
+        prevView = btnView;
+        prevMenu = btnMenu;
       }
 
-      rafId = requestAnimationFrame(pollGamepad);
+      rafId = requestAnimationFrame(poll);
     };
 
     window.addEventListener("keydown", handleKeyDown);
-    rafId = requestAnimationFrame(pollGamepad);
-
+    rafId = requestAnimationFrame(poll);
     return () => {
       window.removeEventListener("keydown", handleKeyDown);
       cancelAnimationFrame(rafId);
     };
-  }, [enabled, onMove, onConfirm, onBack, onStart]);
+  }, [
+    enabled,
+    allowGlobalButtons,
+    onInputMode,
+    onMove,
+    onConfirm,
+    onBack,
+    onMenu,
+    onView,
+    onBumper,
+    onRowAdjust,
+  ]);
 }
