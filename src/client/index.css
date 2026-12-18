@@ -17,6 +17,15 @@
   -webkit-tap-highlight-color: transparent;
 }
 
+/* Crisp motorsport focus ring for keyboard & Xbox controller navigation */
+button:focus-visible,
+a:focus-visible,
+input:focus-visible {
+  outline: 2.5px solid #ffffff;
+  outline-offset: 2px;
+  box-shadow: 0 0 0 5px rgba(239, 35, 60, 0.55);
+}
+
 html,
 body,
 #root {

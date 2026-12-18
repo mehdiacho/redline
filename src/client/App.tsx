@@ -21,6 +21,7 @@ import {
   InputManager,
   KEY_BINDINGS,
 } from "./input";
+import { useMenuNav } from "./useMenuNav";
 
 const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
 
@@ -468,6 +469,77 @@ export function App() {
 
   const onlineMe = onlineState?.players.find((p) => p.id === myPlayerId) ?? null;
   const isOnlineHost = Boolean(onlineMe?.isHost);
+
+  // Switch music soundtrack seamlessly between Lobby lounge and high-energy Race track
+  useEffect(() => {
+    const isActivelyRacing = Boolean(
+      (inLocalRace && !hud?.allFinished) ||
+        (onlineState &&
+          (onlineState.phase === "countdown" || onlineState.phase === "racing"))
+    );
+    raceAudio.setMusicTrack(isActivelyRacing ? "race" : "lobby");
+  }, [inLocalRace, hud?.allFinished, onlineState]);
+
+  // Enable keyboard (WASD/Arrows) + Xbox controller (D-Pad/Stick/A/B/Start) menu navigation
+  const menuNavEnabled = Boolean(
+    !isRacing || hud?.allFinished || mixerOpen
+  );
+
+  const handleMenuBack = useCallback(() => {
+    if (mixerOpen) {
+      setMixerOpen(false);
+      return;
+    }
+    if (hud?.allFinished) {
+      if (isOnlineRacing && isOnlineHost) {
+        sendWs({ type: "return_lobby" });
+      } else if (!isOnlineRacing) {
+        setInLocalRace(false);
+        setHud(null);
+      }
+      return;
+    }
+    if (onlineState) {
+      leaveEverything();
+    }
+  }, [mixerOpen, hud?.allFinished, isOnlineRacing, isOnlineHost, onlineState, sendWs]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const handleMenuStart = useCallback(() => {
+    if (hud?.allFinished) {
+      if (!isOnlineRacing) {
+        setHud(null);
+        setRaceSeed((s) => s + 1);
+      } else if (isOnlineHost) {
+        sendWs({ type: "start_race" });
+      }
+      return;
+    }
+    if (!isRacing && onlineState && isOnlineHost) {
+      sendWs({ type: "start_race" });
+      return;
+    }
+    if (!isRacing && !onlineState && selectedMode !== "online") {
+      handleStartLocal();
+    }
+  }, [hud?.allFinished, isOnlineRacing, isOnlineHost, isRacing, onlineState, selectedMode, sendWs]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const onNavMove = useCallback(() => {
+    raceAudio.unlock();
+    raceAudio.playUiMove();
+  }, []);
+
+  const onNavConfirm = useCallback(() => {
+    raceAudio.unlock();
+    raceAudio.playUiConfirm();
+  }, []);
+
+  useMenuNav({
+    enabled: menuNavEnabled,
+    onMove: onNavMove,
+    onConfirm: onNavConfirm,
+    onBack: handleMenuBack,
+    onStart: handleMenuStart,
+  });
 
   const copyInvite = async () => {
     if (!onlineState) return;
@@ -1166,6 +1238,9 @@ export function App() {
           </div>
 
           <div className="controls-strip">
+            <span>
+              <strong>MENUS:</strong> WASD / Arrows + Enter · Esc = Back · Xbox D-Pad/Stick + A/B/Start
+            </span>
             <span>
               <strong>SOLO / ONLINE:</strong> WASD or Arrows · Shift/Space = Nitro · C = Camera
             </span>
