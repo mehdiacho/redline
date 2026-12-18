@@ -1,13 +1,13 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 
 type Direction = "up" | "down" | "left" | "right";
 
 interface MenuNavOptions {
   /** Whether menu navigation is active (true in menus, finish podium, drawers) */
   enabled: boolean;
-  /** Optional scope key so we auto-focus the default [data-nav-default] when a stage/drawer changes */
+  /** Scope key so we auto-focus [data-nav-default] when a stage/drawer changes */
   scopeKey?: string;
-  /** Whether the Xbox Menu (☰) button is allowed to fire even while actively racing */
+  /** Whether Xbox Menu (☰) and View (⧉) buttons work even while racing */
   allowGlobalButtons?: boolean;
   onInputMode?: (mode: "gamepad" | "keyboard" | "pointer") => void;
   onMove?: () => void;
@@ -20,9 +20,9 @@ interface MenuNavOptions {
 }
 
 const NAV_SELECTOR = '[data-nav="true"]:not(:disabled):not([aria-hidden="true"])';
+const ACTION_COOLDOWN_MS = 200;
 
 function getNavContainer(): Document | HTMLElement {
-  // Topmost modal drawer or finish overlay traps navigation cleanly
   const drawer = document.querySelector<HTMLElement>('[data-nav-scope="modal"]');
   if (drawer) return drawer;
   return document;
@@ -95,11 +95,12 @@ function findNextNoWrap(
     }
   }
 
-  // Explicitly return null at edge (no wrapping/looping!)
   return best;
 }
 
-function isTextInput(el: Element | null): el is HTMLInputElement | HTMLTextAreaElement {
+function isTextInput(
+  el: Element | null
+): el is HTMLInputElement | HTMLTextAreaElement {
   if (!el) return false;
   if (el.tagName === "TEXTAREA") return true;
   if (el.tagName === "INPUT") {
@@ -109,22 +110,15 @@ function isTextInput(el: Element | null): el is HTMLInputElement | HTMLTextAreaE
   return false;
 }
 
-export function useMenuNav({
-  enabled,
-  scopeKey,
-  allowGlobalButtons = true,
-  onInputMode,
-  onMove,
-  onConfirm,
-  onBack,
-  onMenu,
-  onView,
-  onBumper,
-  onRowAdjust,
-}: MenuNavOptions): void {
-  // Auto-focus default control whenever a new stage or drawer opens (if keyboard/gamepad active)
+export function useMenuNav(options: MenuNavOptions): void {
+  // Keep latest options in a ref so the polling loop NEVER tears down or
+  // wipes prevButton/heldDir state when React re-renders or switches stages.
+  const optsRef = useRef<MenuNavOptions>(options);
+  optsRef.current = options;
+
+  // Auto-focus default element when switching stage or opening a modal drawer
   useEffect(() => {
-    if (!enabled) return;
+    if (!options.enabled) return;
     const timer = window.setTimeout(() => {
       const root = getNavContainer();
       const preferred =
@@ -134,32 +128,29 @@ export function useMenuNav({
       if (preferred && document.activeElement !== preferred) {
         preferred.focus({ preventScroll: true });
       }
-    }, 40);
+    }, 30);
     return () => window.clearTimeout(timer);
-  }, [enabled, scopeKey]);
+  }, [options.enabled, options.scopeKey]);
 
   useEffect(() => {
-    const onPointerDown = () => onInputMode?.("pointer");
+    const onPointerDown = () => optsRef.current.onInputMode?.("pointer");
     window.addEventListener("pointerdown", onPointerDown, { passive: true });
-    return () => window.removeEventListener("pointerdown", onPointerDown);
-  }, [onInputMode]);
 
-  useEffect(() => {
     const focusEl = (el: HTMLElement | null) => {
       if (!el) return;
       el.focus({ preventScroll: false });
       el.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "smooth" });
-      onMove?.();
+      optsRef.current.onMove?.();
     };
 
     const move = (dir: Direction) => {
-      if (!enabled) return;
+      const o = optsRef.current;
+      if (!o.enabled) return;
       const active = document.activeElement as HTMLElement | null;
 
-      // Allow left/right to directly adjust stepper rows or range sliders
       if (active && (dir === "left" || dir === "right")) {
-        if (onRowAdjust?.(dir, active)) {
-          onMove?.();
+        if (o.onRowAdjust?.(dir, active)) {
+          o.onMove?.();
           return;
         }
         if (
@@ -181,7 +172,7 @@ export function useMenuNav({
             setter?.call(input, String(next));
             input.dispatchEvent(new Event("input", { bubbles: true }));
             input.dispatchEvent(new Event("change", { bubbles: true }));
-            onMove?.();
+            o.onMove?.();
           }
           return;
         }
@@ -193,9 +184,14 @@ export function useMenuNav({
     };
 
     const activate = () => {
-      if (!enabled) return;
+      const o = optsRef.current;
+      if (!o.enabled) return;
       const active = document.activeElement as HTMLElement | null;
-      if (!active || active === document.body || active.getAttribute("data-nav") !== "true") {
+      if (
+        !active ||
+        active === document.body ||
+        active.getAttribute("data-nav") !== "true"
+      ) {
         const items = getNavElements();
         focusEl(items[0] ?? null);
         return;
@@ -204,11 +200,12 @@ export function useMenuNav({
         active.blur();
         return;
       }
-      onConfirm?.();
+      o.onConfirm?.();
       active.click();
     };
 
     const handleKeyDown = (e: KeyboardEvent) => {
+      const o = optsRef.current;
       const active = document.activeElement;
 
       if (e.key === "Escape") {
@@ -217,12 +214,12 @@ export function useMenuNav({
           active.blur();
           return;
         }
-        if (enabled) {
+        if (o.enabled) {
           e.preventDefault();
-          onBack?.();
-        } else if (allowGlobalButtons) {
+          o.onBack?.();
+        } else if (o.allowGlobalButtons !== false) {
           e.preventDefault();
-          onMenu?.();
+          o.onMenu?.();
         }
         return;
       }
@@ -238,42 +235,46 @@ export function useMenuNav({
         return;
       }
 
-      if (allowGlobalButtons && (e.code === "KeyM" || e.code === "F1") && !e.repeat) {
-        if (e.code === "KeyM" && enabled) {
-          e.preventDefault();
-          onMenu?.();
-          return;
-        }
+      if (o.allowGlobalButtons !== false && e.code === "KeyM" && !e.repeat && o.enabled) {
+        e.preventDefault();
+        o.onMenu?.();
+        return;
       }
 
-      if (!enabled) return;
+      if (!o.enabled) return;
 
       if (e.code === "ArrowUp" || e.code === "KeyW") {
         e.preventDefault();
-        onInputMode?.("keyboard");
+        o.onInputMode?.("keyboard");
         move("up");
       } else if (e.code === "ArrowDown" || e.code === "KeyS") {
         e.preventDefault();
-        onInputMode?.("keyboard");
+        o.onInputMode?.("keyboard");
         move("down");
       } else if (e.code === "ArrowLeft" || e.code === "KeyA") {
         e.preventDefault();
-        onInputMode?.("keyboard");
+        o.onInputMode?.("keyboard");
         move("left");
       } else if (e.code === "ArrowRight" || e.code === "KeyD") {
         e.preventDefault();
-        onInputMode?.("keyboard");
+        o.onInputMode?.("keyboard");
         move("right");
       } else if (e.code === "Enter" || e.code === "Space") {
-        if (active && active !== document.body && active.getAttribute("data-nav") === "true") {
+        if (
+          active &&
+          active !== document.body &&
+          active.getAttribute("data-nav") === "true"
+        ) {
           e.preventDefault();
-          onInputMode?.("keyboard");
+          o.onInputMode?.("keyboard");
           activate();
         }
       }
     };
 
-    // Xbox controller Gamepad polling
+    // Persistent edge-detection state (never reset on re-render!)
+    // Initialize from currently pressed state so landing on the page mid-press doesn't fire.
+    let initialized = false;
     let prevA = false;
     let prevB = false;
     let prevLB = false;
@@ -282,9 +283,15 @@ export function useMenuNav({
     let prevMenu = false;
     let heldDir: Direction | null = null;
     let nextRepeatAt = 0;
+
+    let lastBackAt = 0;
+    let lastMenuAt = 0;
+    let lastViewAt = 0;
+    let lastConfirmAt = 0;
     let rafId = 0;
 
     const poll = (now: number) => {
+      const o = optsRef.current;
       const pads = navigator.getGamepads ? navigator.getGamepads() : [];
       let pad: Gamepad | null = null;
       for (const p of pads) {
@@ -305,47 +312,70 @@ export function useMenuNav({
         const ax = pad.axes[0] ?? 0;
         const ay = pad.axes[1] ?? 0;
         let dir: Direction | null = null;
-        if (pad.buttons[12]?.pressed || ay < -0.58) dir = "up";
-        else if (pad.buttons[13]?.pressed || ay > 0.58) dir = "down";
-        else if (pad.buttons[14]?.pressed || ax < -0.58) dir = "left";
-        else if (pad.buttons[15]?.pressed || ax > 0.58) dir = "right";
+        if (pad.buttons[12]?.pressed || ay < -0.6) dir = "up";
+        else if (pad.buttons[13]?.pressed || ay > 0.6) dir = "down";
+        else if (pad.buttons[14]?.pressed || ax < -0.6) dir = "left";
+        else if (pad.buttons[15]?.pressed || ax > 0.6) dir = "right";
+
+        if (!initialized) {
+          initialized = true;
+          prevA = btnA;
+          prevB = btnB;
+          prevLB = btnLB;
+          prevRB = btnRB;
+          prevView = btnView;
+          prevMenu = btnMenu;
+          heldDir = dir;
+          nextRepeatAt = now + 350;
+          rafId = requestAnimationFrame(poll);
+          return;
+        }
 
         if (dir || btnA || btnB || btnMenu || btnView || btnLB || btnRB) {
-          onInputMode?.("gamepad");
+          o.onInputMode?.("gamepad");
         }
 
-        // Global Xbox Menu (☰) & View (⧉) buttons work even while racing!
-        if (allowGlobalButtons) {
-          if (btnMenu && !prevMenu) {
-            onMenu?.();
+        // Global Xbox Menu (☰) & View (⧉) buttons (work even while racing)
+        if (o.allowGlobalButtons !== false) {
+          if (btnMenu && !prevMenu && now - lastMenuAt >= ACTION_COOLDOWN_MS) {
+            lastMenuAt = now;
+            o.onMenu?.();
           }
-          if (btnView && !prevView) {
-            onView?.();
+          if (btnView && !prevView && now - lastViewAt >= ACTION_COOLDOWN_MS) {
+            lastViewAt = now;
+            o.onView?.();
           }
         }
 
-        if (enabled) {
+        if (o.enabled) {
           if (dir) {
             if (dir !== heldDir) {
               heldDir = dir;
-              nextRepeatAt = now + 290;
+              nextRepeatAt = now + 300;
               move(dir);
             } else if (now >= nextRepeatAt) {
-              nextRepeatAt = now + 135;
+              nextRepeatAt = now + 150;
               move(dir);
             }
           } else {
             heldDir = null;
           }
 
-          if (btnA && !prevA) activate();
-          if (btnB && !prevB) {
+          if (btnA && !prevA && now - lastConfirmAt >= ACTION_COOLDOWN_MS) {
+            lastConfirmAt = now;
+            activate();
+          }
+          if (btnB && !prevB && now - lastBackAt >= ACTION_COOLDOWN_MS) {
+            lastBackAt = now;
             const active = document.activeElement;
             if (isTextInput(active)) active.blur();
-            else onBack?.();
+            else o.onBack?.();
           }
-          if (btnLB && !prevLB) onBumper?.("lb");
-          if (btnRB && !prevRB) onBumper?.("rb");
+          if (btnLB && !prevLB) o.onBumper?.("lb");
+          if (btnRB && !prevRB) o.onBumper?.("rb");
+        } else {
+          // Keep heldDir synced while driving so opening a menu doesn't jump immediately
+          heldDir = dir;
         }
 
         prevA = btnA;
@@ -354,6 +384,8 @@ export function useMenuNav({
         prevRB = btnRB;
         prevView = btnView;
         prevMenu = btnMenu;
+      } else {
+        initialized = false;
       }
 
       rafId = requestAnimationFrame(poll);
@@ -361,20 +393,11 @@ export function useMenuNav({
 
     window.addEventListener("keydown", handleKeyDown);
     rafId = requestAnimationFrame(poll);
+
     return () => {
+      window.removeEventListener("pointerdown", onPointerDown);
       window.removeEventListener("keydown", handleKeyDown);
       cancelAnimationFrame(rafId);
     };
-  }, [
-    enabled,
-    allowGlobalButtons,
-    onInputMode,
-    onMove,
-    onConfirm,
-    onBack,
-    onMenu,
-    onView,
-    onBumper,
-    onRowAdjust,
-  ]);
+  }, []);
 }

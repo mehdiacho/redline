@@ -567,9 +567,9 @@ export function App() {
     } else if (stage === "circuit" || stage === "online-join") {
       setStage("mode");
       setError(null);
-    } else if (stage === "mode") {
-      window.location.href = "/";
     }
+    // On root stage ("mode"), B stays safely inside REDLINE so a stray press
+    // never drops the user back to the Hub; use Menu (☰) -> Return to Games Hub.
   }, [drawer, hud?.allFinished, isOnlineRacing, isOnlineHost, onlineState, stage, leaveEverything, sendWs]);
 
   const handleMenuBtn = useCallback(() => {
@@ -592,7 +592,10 @@ export function App() {
           Math.min(TRACK_LIST.length - 1, idx + (side === "rb" ? 1 : -1))
         );
         if (next !== idx) {
-          setTrackId(TRACK_LIST[next].id);
+          const nextId = TRACK_LIST[next].id;
+          setTrackId(nextId);
+          const el = document.querySelector<HTMLElement>(`[data-track-id="${nextId}"]`);
+          el?.focus({ preventScroll: true });
           raceAudio.playUiMove();
         }
       }
@@ -790,6 +793,8 @@ export function App() {
             remoteSnapshotsRef={remoteSnapshotsRef}
             serverClockOffsetRef={serverClockOffsetRef}
             followCam={followCam && localDrivers.length === 1}
+            paused={!isOnlineRacing && drawer !== "none"}
+            inputLocked={drawer !== "none"}
             inputRef={inputRef}
             bestGhost={bestGhost}
             onSaveGhost={handleSaveGhost}
@@ -1157,6 +1162,7 @@ export function App() {
                     <button
                       key={t.id}
                       data-nav="true"
+                      data-track-id={t.id}
                       data-nav-default={trackId === t.id ? "true" : undefined}
                       className={`circuit-panel theme-${t.theme.id} ${
                         trackId === t.id ? "selected" : ""
@@ -1375,22 +1381,20 @@ export function App() {
               <div className="prompts">
                 <span><span className="glyph">◀▶</span>NAVIGATE</span>
                 <span><span className="glyph">A</span>SELECT</span>
-                <span>
-                  <span className="glyph">B</span>
-                  {stage === "mode" && !onlineState ? "GAMES HUB" : "BACK"}
-                </span>
-                <span><span className="glyph">☰</span>SETTINGS</span>
+                {!(stage === "mode" && !onlineState) && (
+                  <span><span className="glyph">B</span>BACK</span>
+                )}
+                <span><span className="glyph">☰</span>MENU</span>
                 <span><span className="glyph">⧉</span>CONTROLS</span>
               </div>
             ) : (
               <div className="prompts">
                 <span><span className="glyph">WASD / ◀▶</span>NAVIGATE</span>
                 <span><span className="glyph">ENTER</span>SELECT</span>
-                <span>
-                  <span className="glyph">ESC</span>
-                  {stage === "mode" && !onlineState ? "GAMES HUB" : "BACK"}
-                </span>
-                <span><span className="glyph">M</span>SETTINGS</span>
+                {!(stage === "mode" && !onlineState) && (
+                  <span><span className="glyph">ESC</span>BACK</span>
+                )}
+                <span><span className="glyph">M</span>MENU</span>
               </div>
             )}
           </footer>
@@ -1403,8 +1407,10 @@ export function App() {
           <div className="drawer-card">
             <div className="drawer-head">
               <div>
-                <span className="kicker">☰ SYSTEM MENU</span>
-                <h2>{isRacing ? "RACE PAUSED" : "SETTINGS"}</h2>
+                <span className="kicker">
+                  ☰ {isRacing ? (isOnlineRacing ? "ONLINE · LIVE" : "PAUSED") : "SYSTEM MENU"}
+                </span>
+                <h2>{isRacing && !isOnlineRacing ? "RACE PAUSED" : "SETTINGS"}</h2>
               </div>
               <button
                 className="sec-btn sm"
@@ -1443,17 +1449,11 @@ export function App() {
                 />
                 <span className="mix-pct">{musicVol}%</span>
               </div>
-              <button
-                className="stepper-row interactive"
-                data-nav="true"
-                data-stepper="camera"
-                onClick={() => setFollowCam((f) => !f)}
-              >
-                <span className="stepper-label">CAMERA</span>
-                <span className="stepper-value">
-                  ◀ {followCam ? "FOLLOW" : "FULL TRACK"} ▶
-                </span>
-              </button>
+              {isOnlineRacing && (
+                <div className="online-pause-note">
+                  Online race stays live while this menu is open (your car coasts with no input).
+                </div>
+              )}
             </div>
 
             <div className="drawer-actions">

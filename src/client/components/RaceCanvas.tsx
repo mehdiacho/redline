@@ -51,6 +51,10 @@ interface RaceCanvasProps {
   remoteSnapshotsRef: React.MutableRefObject<Map<string, NetCarSnapshot>>;
   serverClockOffsetRef: React.MutableRefObject<number>;
   followCam: boolean;
+  /** True when paused in Solo/Local mode: freezes physics, timer, and countdown */
+  paused: boolean;
+  /** True when an overlay drawer is open (ignores driving inputs in all modes) */
+  inputLocked: boolean;
   inputRef: React.MutableRefObject<InputManager>;
   bestGhost: GhostRecording | null;
   onSaveGhost: (rec: GhostRecording) => void;
@@ -388,6 +392,8 @@ export function RaceCanvas({
   remoteSnapshotsRef,
   serverClockOffsetRef,
   followCam,
+  paused,
+  inputLocked,
   inputRef,
   bestGhost,
   onSaveGhost,
@@ -404,6 +410,8 @@ export function RaceCanvas({
     onlineState,
     myPlayerId,
     followCam,
+    paused,
+    inputLocked,
     bestGhost,
     onSaveGhost,
     onSendCarState,
@@ -417,6 +425,8 @@ export function RaceCanvas({
     onlineState,
     myPlayerId,
     followCam,
+    paused,
+    inputLocked,
     bestGhost,
     onSaveGhost,
     onSendCarState,
@@ -452,6 +462,7 @@ export function RaceCanvas({
     let newPersonalBest = false;
 
     const localStartWallMs = performance.now();
+    let pausedAccumMs = 0;
     const LOCAL_COUNTDOWN_MS = 3000;
     let lastCountdownSpoken = 4;
     let lastNetSendMs = 0;
@@ -464,11 +475,21 @@ export function RaceCanvas({
     let rafId = 0;
 
     const loop = (now: number) => {
-      const dt = Math.min(0.05, (now - lastFrameMs) / 1000);
+      const rawDeltaMs = Math.min(100, Math.max(0, now - lastFrameMs));
+      const dt = Math.min(0.05, rawDeltaMs / 1000);
       lastFrameMs = now;
 
       const p = propsRef.current;
+      const isFrozen = p.paused && p.mode !== "online";
       const singlePlayer = p.localDrivers.length === 1;
+
+      if (isFrozen) {
+        pausedAccumMs += rawDeltaMs;
+        if (goBannerUntilMs > 0) goBannerUntilMs += rawDeltaMs;
+        raceAudio.updateTelemetry(false, 0, false, false);
+        rafId = requestAnimationFrame(loop);
+        return;
+      }
 
       // Determine countdown & racing state
       let canDrive = false;
@@ -493,7 +514,7 @@ export function RaceCanvas({
             : 0;
         }
       } else {
-        const sinceStart = now - localStartWallMs;
+        const sinceStart = Math.max(0, now - localStartWallMs - pausedAccumMs);
         if (sinceStart < LOCAL_COUNTDOWN_MS) {
           countdownNum = Math.max(
             1,
@@ -527,7 +548,9 @@ export function RaceCanvas({
         const car = cars[i];
         const prevX = car.x;
         const prevY = car.y;
-        const input = inputRef.current.read(i, singlePlayer);
+        const input = p.inputLocked
+          ? { throttle: 0, brake: 0, steer: 0, boost: false }
+          : inputRef.current.read(i, singlePlayer);
         const step = stepCarPhysics(
           car,
           input,
