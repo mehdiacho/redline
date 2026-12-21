@@ -216,6 +216,12 @@ npm run deploy
 
 ---
 
+## Artwork
+
+The mode key-art banners (`public/art/redline-solo.jpg`, `redline-local.jpg`, `redline-online.jpg`) are **AI-generated**. This is a solo hobby project built for fun with no art budget, so AI art is used as a free placeholder for now.
+
+If you're an artist who would like to contribute original artwork or collaborate on replacing the AI-generated art in this project, feel free to reach out at [mehdiacho@gmail.com](mailto:mehdiacho@gmail.com) — I'm very open to replacing it with real human-made art.
+
 ## Contributing
 
 Issues and pull requests are welcome. For major gameplay or track changes, please open an issue first to discuss what you would like to change.
